@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GTFS Stops Map</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        .leaflet-container { z-index: 10; }
+        .popup-table td { padding: 2px 0; vertical-align: top; }
+        /* 項目名が長くなったので幅を広げました (60px -> 75px) */
+        .popup-table td:first-child { width: 75px; color: #6b7280; font-weight: 500; }
+        /* スクロールバーのカスタマイズ */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #a8a8a8; }
+    </style>
+</head>
+<body class="bg-gray-50 flex flex-col h-screen m-0 font-sans">
+    
+    <header class="bg-white border-b border-gray-200 p-4 flex flex-col md:flex-row justify-between items-center shadow-sm z-20 relative">
+        <div class="mb-3 md:mb-0 w-full md:w-auto">
+            <h1 class="text-xl font-bold text-gray-800 flex items-center">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 mr-2 text-indigo-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+                </svg>
+                GTFS Stops Viewer
+            </h1>
+            <p class="text-xs text-gray-500 mt-1">バス停および系統情報のマップ</p>
+        </div>
+        
+        <div class="flex flex-col md:flex-row items-center gap-3 w-full md:w-auto">
+            
+            <button id="openRouteModalBtn" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold py-1.5 px-3 rounded shadow-sm disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors flex items-center" disabled>
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16m-7 6h7" /></svg>
+                系統を選ぶ
+            </button>
+
+            <div class="relative w-full md:w-48 z-30">
+                <input type="text" id="searchInput" placeholder="バス停名で検索..." class="w-full px-3 py-1.5 border border-gray-300 rounded-md text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:bg-gray-100" disabled />
+                <ul id="searchResults" class="absolute left-0 right-0 top-full mt-1 bg-white border border-gray-200 rounded-md shadow-lg max-h-60 overflow-y-auto hidden"></ul>
+            </div>
+
+            <div id="fallbackFileSelector" class="hidden flex-col items-end">
+                <span class="text-[10px] text-red-500 mb-0.5">※自動読込失敗。手動で選択してください</span>
+                <input type="file" id="fileInput" multiple accept=".txt,.csv,.json" class="block w-full md:w-auto text-sm text-gray-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 cursor-pointer" />
+            </div>
+
+            <div id="status" class="text-sm font-medium text-gray-600 bg-gray-100 px-3 py-1.5 rounded-md whitespace-nowrap">起動中...</div>
+        </div>
+    </header>
+
+    <div id="activeRouteBadge" class="absolute top-20 left-1/2 transform -translate-x-1/2 z-[1000] bg-indigo-600 text-white px-4 py-2 rounded-full shadow-lg text-sm font-bold flex items-center cursor-pointer hover:bg-red-500 transition-colors hidden group" title="クリックで絞り込みを解除">
+        <span>系統: <span id="activeRouteName"></span></span>
+        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 ml-2 group-hover:scale-110" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
+    </div>
+
+    <main class="flex-grow relative z-10 w-full h-full">
+        <div id="map" class="w-full h-full absolute inset-0"></div>
+        
+        <div class="absolute bottom-6 right-6 z-[1000] bg-white/90 backdrop-blur-sm p-3 rounded-lg shadow-md border border-gray-200 text-xs pointer-events-none">
+            <div class="font-bold text-gray-700 mb-2 border-b border-gray-200 pb-1">バスロケ種別</div>
+            <div class="flex items-center gap-2 mb-1"><span class="w-3 h-3 rounded-full bg-[#ef4444] border border-white"></span><span class="text-gray-600">無線</span></div>
+            <div class="flex items-center gap-2 mb-1"><span class="w-3 h-3 rounded-full bg-[#10b981] border border-white"></span><span class="text-gray-600">インターネット</span></div>
+            <div class="flex items-center gap-2 mb-1"><span class="w-3 h-3 rounded-full bg-[#f97316] border border-white"></span><span class="text-gray-600">その他 (あり)</span></div>
+            <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-[#4b5563] border border-white"></span><span class="text-gray-600">なし / 不明</span></div>
+        </div>
+    </main>
+
+    <div id="routeModal" class="fixed inset-0 bg-black bg-opacity-50 z-[2000] hidden flex justify-center items-center backdrop-blur-sm">
+        <div class="bg-white rounded-lg shadow-xl w-11/12 max-w-md h-[80vh] flex flex-col">
+            <div class="flex justify-between items-center p-4 border-b">
+                <h2 class="text-lg font-bold text-gray-800">系統を選択</h2>
+                <button id="closeModalBtn" class="text-gray-500 hover:text-gray-700">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
+                </button>
+            </div>
+            <div class="p-3 border-b bg-gray-50">
+                <input type="text" id="routeSearchInput" placeholder="系統名で検索..." class="w-full px-3 py-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm">
+            </div>
+            <div class="overflow-y-auto flex-grow p-2" id="routeList">
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const map = L.map('map', { preferCanvas: true }).setView([35.0116, 135.7681], 13);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; OpenStreetMap contributors'
+        }).addTo(map);
+
+        const markersLayer = L.layerGroup().addTo(map);
+        const routeLinesLayer = L.layerGroup().addTo(map);
+
+        let allStopsRawData = [];
+        let parsedRouteMap = {};
+        let parsedInfoMap = {};
+        let globalRoutesData = [];
+        let currentSelectedRoute = null;
+
+        function normalizeId(id) {
+            if (!id) return null;
+            const stripped = String(id).replace(/^0+/, '');
+            return stripped === '' ? '0' : stripped; 
+        }
+
+        window.addEventListener('DOMContentLoaded', async () => {
+            const statusEl = document.getElementById('status');
+            statusEl.textContent = 'データ読込中...';
+            statusEl.className = "text-sm font-medium text-gray-600 bg-gray-100 px-3 py-1.5 rounded-md whitespace-nowrap animate-pulse";
+
+            try {
+                const [stopsRes, routesRes, infoRes, jsonRes] = await Promise.allSettled([
+                    fetch('./stops.txt'),
+                    fetch('./stop_routes.csv'),
+                    fetch('./stop_info.csv'),
+                    fetch('./route_data.json')
+                ]);
+
+                if (stopsRes.status === 'rejected' || !stopsRes.value.ok) {
+                    throw new Error("自動読み込みできませんでした。");
+                }
+
+                const stopsText = await stopsRes.value.text();
+                
+                if (routesRes.status === 'fulfilled' && routesRes.value.ok) {
+                    parsedRouteMap = parseRoutesCSV(await routesRes.value.text());
+                }
+                if (infoRes.status === 'fulfilled' && infoRes.value.ok) {
+                    parsedInfoMap = parseInfoCSV(await infoRes.value.text());
+                }
+                if (jsonRes.status === 'fulfilled' && jsonRes.value.ok) {
+                    globalRoutesData = JSON.parse(await jsonRes.value.text());
+                    globalRoutesData.forEach(route => {
+                        route.normalizedStopsSet = new Set(route.stops.map(id => normalizeId(id)));
+                    });
+                    document.getElementById('openRouteModalBtn').disabled = false;
+                    renderRouteListModal();
+                }
+
+                parseStopsTxt(stopsText);
+                renderMap();
+
+                statusEl.classList.remove('animate-pulse');
+                statusEl.textContent = '完了';
+                statusEl.className = "text-sm font-medium text-green-800 bg-green-100 px-3 py-1.5 rounded-md whitespace-nowrap";
+                document.getElementById('searchInput').disabled = false;
+
+            } catch (error) {
+                console.warn("自動読込失敗。手動読込モードに切り替えます。", error);
+                statusEl.textContent = '待機中';
+                statusEl.classList.remove('animate-pulse');
+                document.getElementById('fallbackFileSelector').classList.remove('hidden');
+            }
+        });
+
+        document.getElementById('fileInput').addEventListener('change', async function(e) {
+            const files = e.target.files;
+            if (files.length === 0) return;
+
+            let stopsFile, routesCsvFile, infoCsvFile, routeJsonFile;
+
+            for (let i = 0; i < files.length; i++) {
+                const name = files[i].name.toLowerCase();
+                if (name === 'stops.txt') stopsFile = files[i];
+                else if (name.includes('routes') && name.endsWith('.csv')) routesCsvFile = files[i];
+                else if (name.includes('info') && name.endsWith('.csv')) infoCsvFile = files[i];
+                else if (name.includes('route_data') && name.endsWith('.json')) routeJsonFile = files[i];
+            }
+
+            if (!stopsFile) return alert('stops.txt が含まれていません。');
+
+            const statusEl = document.getElementById('status');
+            statusEl.textContent = '読み込み中...';
+            statusEl.className = "text-sm font-medium text-gray-600 bg-gray-100 px-3 py-1.5 rounded-md whitespace-nowrap animate-pulse";
+
+            try {
+                parsedRouteMap = {}; parsedInfoMap = {}; globalRoutesData = []; currentSelectedRoute = null;
+                document.getElementById('openRouteModalBtn').disabled = true;
+                document.getElementById('activeRouteBadge').classList.add('hidden');
+
+                if (routesCsvFile) parsedRouteMap = parseRoutesCSV(await readFile(routesCsvFile));
+                if (infoCsvFile) parsedInfoMap = parseInfoCSV(await readFile(infoCsvFile));
+                
+                if (routeJsonFile) {
+                    const jsonText = await readFile(routeJsonFile);
+                    globalRoutesData = JSON.parse(jsonText);
+                    globalRoutesData.forEach(route => {
+                        route.normalizedStopsSet = new Set(route.stops.map(id => normalizeId(id)));
+                    });
+                    document.getElementById('openRouteModalBtn').disabled = false;
+                    renderRouteListModal();
+                }
+
+                const stopsText = await readFile(stopsFile);
+                parseStopsTxt(stopsText);
+                renderMap();
+
+                statusEl.classList.remove('animate-pulse');
+                statusEl.textContent = '完了';
+                statusEl.className = "text-sm font-medium text-green-800 bg-green-100 px-3 py-1.5 rounded-md whitespace-nowrap";
+                document.getElementById('searchInput').disabled = false;
+
+            } catch (error) {
+                console.error(error);
+                alert('読み込みに失敗しました。');
+                statusEl.textContent = 'エラー';
+            }
+        });
+
+        function parseStopsTxt(text) {
+            allStopsRawData = [];
+            const lines = text.split('\n');
+            if (lines.length === 0) return;
+
+            const headers = parseCSVRow(lines[0].replace(/\r$/, ''));
+            const idIdx = headers.indexOf('stop_id');
+            const latIdx = headers.indexOf('stop_lat');
+            const lonIdx = headers.indexOf('stop_lon');
+            const descIdx = headers.indexOf('stop_desc');
+
+            if (latIdx === -1 || lonIdx === -1) return;
+
+            for (let i = 1; i < lines.length; i++) {
+                const line = lines[i].replace(/\r$/, '');
+                if (!line) continue;
+                const row = parseCSVRow(line);
+                if (row.length > Math.max(latIdx, lonIdx)) {
+                    const id = idIdx !== -1 ? row[idIdx] : '不明';
+                    const lat = parseFloat(row[latIdx]);
+                    const lon = parseFloat(row[lonIdx]);
+                    const desc = descIdx !== -1 ? row[descIdx] : '';
+
+                    if (!isNaN(lat) && !isNaN(lon)) {
+                        allStopsRawData.push({
+                            originalId: id,
+                            normalizedId: normalizeId(id),
+                            lat: lat,
+                            lon: lon,
+                            desc: desc
+                        });
+                    }
+                }
+            }
+        }
+
+        // 地図の描画処理
+        function renderMap() {
+            markersLayer.clearLayers();
+            routeLinesLayer.clearLayers();
+            const bounds = L.latLngBounds();
+            
+            if (currentSelectedRoute && currentSelectedRoute.shapes) {
+                currentSelectedRoute.shapes.forEach(shapeCoords => {
+                    if (shapeCoords.length > 0) {
+                        const polyline = L.polyline(shapeCoords, {
+                            color: '#4f46e5',
+                            weight: 5,
+                            opacity: 0.7,
+                            lineJoin: 'round'
+                        });
+                        polyline.addTo(routeLinesLayer);
+                        bounds.extend(polyline.getBounds());
+                    }
+                });
+            }
+
+            allStopsRawData.forEach(stop => {
+                if (currentSelectedRoute) {
+                    if (!currentSelectedRoute.normalizedStopsSet.has(stop.normalizedId)) return;
+                }
+
+                const info = parsedInfoMap[stop.normalizedId];
+                let markerColor = "#4b5563"; 
+                if (info && info.bus_loc) {
+                    if (info.bus_loc.includes("無線")) markerColor = "#ef4444";
+                    else if (info.bus_loc.includes("インターネット")) markerColor = "#10b981";
+                    else markerColor = "#f97316";
+                }
+
+                const marker = L.circleMarker([stop.lat, stop.lon], {
+                    radius: currentSelectedRoute ? 8 : 6,
+                    fillColor: markerColor,
+                    color: "#ffffff",
+                    weight: 2,
+                    opacity: 1,
+                    fillOpacity: 0.9
+                });
+
+                // ★ここにストリートビューのリンクボタンを追加しました
+                let popupHtml = `<div class="font-bold text-base mb-1 text-gray-800">${stop.desc || '名称未設定'}</div>
+                                 <div class="flex justify-between items-center mb-2 pb-2 border-b border-gray-100">
+                                     <div class="text-[11px] text-gray-500">ID: ${stop.originalId}</div>
+                                     <a href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${stop.lat},${stop.lon}" target="_blank" rel="noopener noreferrer" class="text-[10px] text-indigo-600 hover:text-indigo-800 font-medium flex items-center bg-indigo-50 hover:bg-indigo-100 px-2 py-1 rounded transition-colors" title="別タブでストリートビューを開く">
+                                         <svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
+                                         ストリートビュー
+                                     </a>
+                                 </div>`;
+
+                // 表示条件とテーブルの項目を新しいCSVに合わせて変更
+                if (info && (info.bus_loc || info.loc_no || info.stop_type || info.light || info.pole || info.office)) {
+                    popupHtml += `<div class="mt-2 pt-2 text-xs text-gray-800">
+                                    <table class="popup-table w-full">
+                                        ${info.bus_loc ? `<tr><td>バスロケ</td><td>${info.bus_loc}</td></tr>` : ''}
+                                        ${info.loc_no ? `<tr><td>ロケNo.</td><td>${info.loc_no}</td></tr>` : ''}
+                                        ${info.stop_type ? `<tr><td>タイプ</td><td>${info.stop_type}</td></tr>` : ''}
+                                        ${info.light ? `<tr><td>照明</td><td>${info.light}</td></tr>` : ''}
+                                        ${info.pole ? `<tr><td>標識柱</td><td>${info.pole}</td></tr>` : ''}
+                                        ${info.office ? `<tr><td>土木事務所</td><td>${info.office}</td></tr>` : ''}
+                                    </table>
+                                  </div>`;
+                }
+
+                const routes = parsedRouteMap[stop.normalizedId] || [];
+                if (routes.length > 0) {
+                    popupHtml += `<div class="mt-2 pt-2 border-t border-gray-200">
+                                    <div class="flex flex-wrap gap-1">
+                                        ${routes.map(r => `<span class="bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded text-[10px] font-medium border border-blue-100">${r}</span>`).join('')}
+                                    </div>
+                                  </div>`;
+                }
+                                      
+                marker.bindTooltip(stop.desc || '名称未設定', { direction: 'top', offset: [0, -5] });
+                marker.bindPopup(popupHtml, { minWidth: 240 });
+                marker.addTo(markersLayer);
+                stop.marker = marker;
+                
+                if (!currentSelectedRoute || !currentSelectedRoute.shapes || currentSelectedRoute.shapes.length === 0) {
+                    bounds.extend([stop.lat, stop.lon]);
+                }
+            });
+
+            if (bounds.isValid()) map.fitBounds(bounds, { padding: [40, 40] });
+        }
+
+        const modal = document.getElementById('routeModal');
+        const openModalBtn = document.getElementById('openRouteModalBtn');
+        const closeModalBtn = document.getElementById('closeModalBtn');
+        const routeSearchInput = document.getElementById('routeSearchInput');
+        const routeListEl = document.getElementById('routeList');
+        const activeBadge = document.getElementById('activeRouteBadge');
+        const activeRouteName = document.getElementById('activeRouteName');
+
+        openModalBtn.addEventListener('click', () => modal.classList.remove('hidden'));
+        closeModalBtn.addEventListener('click', () => modal.classList.add('hidden'));
+        modal.addEventListener('click', e => { if (e.target === modal) modal.classList.add('hidden'); });
+
+        function renderRouteListModal(filterText = '') {
+            routeListEl.innerHTML = '';
+            const query = filterText.toLowerCase();
+            const filtered = globalRoutesData.filter(r => r.name.toLowerCase().includes(query));
+
+            if (filtered.length === 0) {
+                routeListEl.innerHTML = '<div class="p-4 text-center text-gray-500 text-sm">見つかりませんでした</div>';
+                return;
+            }
+
+            filtered.sort((a, b) => a.name.localeCompare(b.name, 'ja', {numeric: true}));
+
+            filtered.forEach(route => {
+                const btn = document.createElement('button');
+                btn.className = 'w-full text-left px-4 py-3 border-b border-gray-100 hover:bg-indigo-50 transition-colors flex items-center justify-between group';
+                btn.innerHTML = `
+                    <span class="font-bold text-gray-800 text-sm">${route.name}</span>
+                    <span class="text-xs text-gray-400 bg-gray-100 px-2 py-1 rounded group-hover:bg-indigo-100 group-hover:text-indigo-600 transition-colors">選択</span>
+                `;
+                btn.addEventListener('click', () => {
+                    currentSelectedRoute = route;
+                    modal.classList.add('hidden');
+                    activeRouteName.textContent = route.name;
+                    activeBadge.classList.remove('hidden');
+                    renderMap();
+                });
+                routeListEl.appendChild(btn);
+            });
+        }
+
+        routeSearchInput.addEventListener('input', e => renderRouteListModal(e.target.value));
+
+        activeBadge.addEventListener('click', () => {
+            currentSelectedRoute = null;
+            activeBadge.classList.add('hidden');
+            renderMap();
+        });
+
+        const searchInput = document.getElementById('searchInput');
+        const searchResults = document.getElementById('searchResults');
+
+        searchInput.addEventListener('input', function(e) {
+            const query = e.target.value.trim().toLowerCase();
+            searchResults.innerHTML = '';
+            if (query.length === 0) { searchResults.classList.add('hidden'); return; }
+
+            const visibleStops = allStopsRawData.filter(s => s.marker && markersLayer.hasLayer(s.marker));
+            const matchedStops = visibleStops.filter(stop => stop.desc.toLowerCase().includes(query)).slice(0, 100);
+
+            if (matchedStops.length > 0) {
+                searchResults.classList.remove('hidden');
+                matchedStops.forEach(stop => {
+                    const li = document.createElement('li');
+                    li.className = 'px-3 py-2 hover:bg-blue-50 cursor-pointer border-b border-gray-100 last:border-0 text-sm text-gray-700';
+                    const regex = new RegExp(`(${query})`, 'gi');
+                    li.innerHTML = stop.desc.replace(regex, '<span class="font-bold text-blue-600">$1</span>');
+                    li.addEventListener('click', () => {
+                        map.flyTo([stop.lat, stop.lon], 17);
+                        stop.marker.openPopup();
+                        searchResults.classList.add('hidden');
+                        searchInput.value = stop.desc;
+                    });
+                    searchResults.appendChild(li);
+                });
+            } else {
+                searchResults.classList.remove('hidden');
+                searchResults.innerHTML = '<li class="px-3 py-2 text-gray-500 text-sm italic">見つかりませんでした</li>';
+            }
+        });
+
+        document.addEventListener('click', e => {
+            if (!searchInput.contains(e.target) && !searchResults.contains(e.target)) searchResults.classList.add('hidden');
+        });
+
+        function readFile(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = e => resolve(e.target.result);
+                reader.onerror = e => reject(e);
+                reader.readAsText(file);
+            });
+        }
+        
+        function parseInfoCSV(text) {
+            const map = {}; const lines = text.split('\n'); if (lines.length < 2) return map;
+            const headers = parseCSVRow(lines[0].replace(/\r$/, ''));
+            const idIdx = headers.indexOf('stop_id'); 
+            const busLocIdx = headers.indexOf('bus_loc');
+            const locNoIdx = headers.indexOf('loc_no'); 
+            const typeIdx = headers.indexOf('stop_type'); 
+            // 新しい項目インデックスの取得
+            const lightIdx = headers.indexOf('light');
+            const poleIdx = headers.indexOf('pole');
+            const officeIdx = headers.indexOf('office');
+            
+            if (idIdx === -1) return map;
+            
+            for (let i = 1; i < lines.length; i++) {
+                const line = lines[i].replace(/\r$/, ''); if (!line) continue;
+                const row = parseCSVRow(line);
+                const stopId = normalizeId(row[idIdx]);
+                if (stopId) {
+                    map[stopId] = {
+                        bus_loc: busLocIdx !== -1 && row[busLocIdx] ? row[busLocIdx] : null,
+                        loc_no: locNoIdx !== -1 && row[locNoIdx] ? row[locNoIdx] : null,
+                        stop_type: typeIdx !== -1 && row[typeIdx] ? row[typeIdx] : null,
+                        // 新しい項目をマッピング
+                        light: lightIdx !== -1 && row[lightIdx] ? row[lightIdx] : null,
+                        pole: poleIdx !== -1 && row[poleIdx] ? row[poleIdx] : null,
+                        office: officeIdx !== -1 && row[officeIdx] ? row[officeIdx] : null
+                    };
+                }
+            } return map;
+        }
+
+        function parseRoutesCSV(text) {
+            const map = {}; const lines = text.split('\n'); if (lines.length < 2) return map;
+            const headers = parseCSVRow(lines[0].replace(/\r$/, ''));
+            const idIdx = headers.indexOf('stop_id'); if (idIdx === -1) return map;
+            const routeIndices = [];
+            for (let i = 0; i < headers.length; i++) if (headers[i].startsWith('route_')) routeIndices.push(i);
+            for (let i = 1; i < lines.length; i++) {
+                const line = lines[i].replace(/\r$/, ''); if (!line) continue;
+                const row = parseCSVRow(line);
+                const stopId = normalizeId(row[idIdx]);
+                if (stopId) {
+                    const routes = [];
+                    for (let idx of routeIndices) if (row[idx]) routes.push(row[idx]);
+                    map[stopId] = routes;
+                }
+            } return map;
+        }
+
+        function parseCSVRow(str) {
+            const arr = []; let quote = false; let col = '';
+            for (let i = 0; i < str.length; i++) {
+                const cc = str[i], nc = str[i+1];
+                if (cc === '"' && quote && nc === '"') { col += '"'; ++i; continue; }
+                if (cc === '"') { quote = !quote; continue; }
+                if (cc === ',' && !quote) { arr.push(col); col = ''; continue; }
+                col += cc;
+            }
+            arr.push(col);
+            return arr.map(s => s.replace(/^"|"$/g, '').trim());
+        }
+    </script>
+</body>
+</html>
